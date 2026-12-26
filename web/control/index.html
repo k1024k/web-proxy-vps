@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <title>简易网页代理</title>
-  <meta name="description" content="极简个人网页代理：填写网址即可浏览，可选 SOCKS5 代理。">
+  <meta name="description" content="极简个人网页代理：填写网址即可浏览，可选 SOCKS5/HTTP/HTTPS 代理。">
   <meta name="robots" content="noindex,nofollow">
   <meta name="theme-color" content="#0b0e14">
   <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
@@ -41,11 +41,13 @@
         <span>剩余流量 <b id="traffic">10.00 GB</b></span>
       </span>
     </div>
-    <label class="proxy-field" for="proxy">
-      <span>SOCKS5 代理（可选）</span>
-      <input id="proxy" name="proxy" type="text" placeholder="socks5://user:password@host:port，留空则使用本机网络" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url">
-    </label>
+    <div class="proxy-field">
+      <label for="proxy">代理（可选）</label>
+      <input id="proxy" name="proxy" type="text" placeholder="socks5://、http:// 或 https://[用户:密码@]主机:端口，留空则使用本机网络" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url">
+      <button id="test-proxy" class="button secondary proxy-test" type="button">测试代理</button>
+    </div>
   </header>
+  <p id="proxy-result" role="status" hidden></p>
   <p id="notice" role="alert" hidden></p>
   <button id="resume" class="button secondary" type="button" hidden>返回当前浏览</button>
   <main id="viewport" class="viewport" aria-busy="false">

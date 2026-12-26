@@ -146,7 +146,7 @@ button:focus-visible, input:focus-visible { outline: 2px solid #8fb3f5; outline-
   font-size: 12px;
   color: var(--muted);
 }
-.proxy-field > span { flex-shrink: 0; white-space: nowrap; }
+.proxy-field > label { flex-shrink: 0; white-space: nowrap; }
 .proxy-field input {
   flex: 1;
   min-width: 0;
@@ -159,7 +159,20 @@ button:focus-visible, input:focus-visible { outline: 2px solid #8fb3f5; outline-
   font-size: 12px;
 }
 .proxy-field input:focus { outline: none; border-color: #65748c; }
-.is-browsing .proxy-field { display: none; }
+.proxy-field .proxy-test { height: 34px; padding: 0 12px; font-size: 12px; }
+.is-browsing .proxy-field, .is-browsing #proxy-result { display: none; }
+#proxy-result {
+  margin: 0;
+  padding: 9px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--muted);
+  font-size: 12px;
+  line-height: 1.6;
+}
+#proxy-result.ok { border-color: #4ade8038; background: #12231a; color: #b7e4c7; }
+#proxy-result.error { border-color: #e6b25e38; background: #251e15; color: #efd19d; }
 #notice {
   margin: 0;
   padding: 10px 14px;
@@ -255,7 +268,8 @@ body.is-browsing { overflow: hidden; }
   .url-field { flex: 1 1 180px; }
   .go { padding: 0 12px; }
   .proxy-field { flex-wrap: wrap; gap: 6px; }
-  .proxy-field input { flex-basis: 100%; }
+  .proxy-field input { flex-basis: 100%; order: 2; }
+  .proxy-field .proxy-test { order: 3; margin-left: auto; }
   .is-browsing .topbar { padding: 8px 10px; gap: 8px; }
   .is-browsing .field input { font-size: 16px; }
   #viewport { height: min(62vh, 560px); }

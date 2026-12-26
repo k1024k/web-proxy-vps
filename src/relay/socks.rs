@@ -1,112 +1,92 @@
-//! Authenticated SOCKS5 (RFC 1928, RFC 1929) connection through the configured Shifter endpoint.
-use crate::{State, store::Session};
-use anyhow::{Result, anyhow, bail};
+//! Authenticated SOCKS5 (RFC 1928, RFC 1929) protocol exchange.
+use super::upstream::{FailureKind, Stage, UpstreamError};
 use std::net::{IpAddr, SocketAddr};
-use tokio::{
-    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
-    net::TcpStream,
-};
-use wisp_mux::packet::ConnectPacket;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
-#[derive(Debug)]
-pub(super) struct UpstreamUnavailable;
-impl std::fmt::Display for UpstreamUnavailable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("upstream unavailable")
-    }
-}
-impl std::error::Error for UpstreamUnavailable {}
-
-/// Opens the tunnel to `ip` and the packet's port for this session.
-/// A validated user-supplied SOCKS5 proxy is used when present; otherwise an
-/// explicitly configured upstream keeps the Shifter-style routing, and with no
-/// upstream configured the gateway connects directly from its local network.
-pub(super) async fn connect(
-    packet: &ConnectPacket,
-    ip: IpAddr,
-    state: &State,
-    session: &Session,
-) -> Result<TcpStream> {
-    if let Some(proxy) = &session.proxy {
-        // The proxy host is resolved and re-validated on every connection so a
-        // DNS change cannot point the gateway at an internal address.
-        let upstream = crate::proxy::resolve(&state.resolver, proxy).await?;
-        let mut socket = TcpStream::connect(upstream.as_slice()).await?;
-        socket.set_nodelay(true)?;
-        handshake(
-            &mut socket,
-            proxy.credentials(),
-            SocketAddr::new(ip, packet.port),
-        )
-        .await?;
-        return Ok(socket);
-    }
-    if state.cfg.upstream_host.is_empty() {
-        let socket = TcpStream::connect(SocketAddr::new(ip, packet.port)).await?;
-        socket.set_nodelay(true)?;
-        return Ok(socket);
-    }
-    let user = state.cfg.username(&session.country, &session.sid)?;
-    // This hostname is shared by every destination stream. Resolving it again
-    // inside TcpStream::connect would still flood DNS despite destination caching.
-    let upstream: Vec<_> = state
-        .resolver
-        .lookup(&state.cfg.upstream_host)
-        .await?
-        .into_iter()
-        .map(|ip| SocketAddr::new(ip, state.cfg.upstream_port))
-        .collect();
-    let mut socket = TcpStream::connect(upstream.as_slice()).await?;
-    socket.set_nodelay(true)?;
-    handshake(
-        &mut socket,
-        Some((&user, &state.cfg.password)),
-        SocketAddr::new(ip, packet.port),
-    )
-    .await?;
-    Ok(socket)
-}
-
-/// Requests `destination`, authenticating with username/password when provided, and leaves
-/// `socket` positioned right after the reply. Credentials over 255 bytes fail before any byte
-/// is written; reply codes 1 and 3 to 6 fail with [`UpstreamUnavailable`].
-///
-/// Frozen invariant: I/O errors propagate with bare `?`, never `.context()`, because
-/// [`transient`] must still see them as `std::io::Error`.
-pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
+/// Performs the SOCKS5 greeting and optional RFC 1929 authentication.
+/// Leaves `socket` positioned before the CONNECT request.
+pub(crate) async fn negotiate<S: AsyncRead + AsyncWrite + Unpin>(
     socket: &mut S,
     credentials: Option<(&str, &str)>,
-    destination: SocketAddr,
-) -> Result<()> {
+) -> Result<(), UpstreamError> {
     let mut pair = [0; 2];
     if let Some((user, password)) = credentials {
-        let user_len = u8::try_from(user.len()).map_err(|_| anyhow!("SOCKS5 username too long"))?;
-        let password_len =
-            u8::try_from(password.len()).map_err(|_| anyhow!("SOCKS5 password too long"))?;
+        let user_len = u8::try_from(user.len()).map_err(|_| {
+            UpstreamError::new(
+                FailureKind::AuthFailed,
+                Stage::Auth,
+                false,
+                "SOCKS5 username too long",
+            )
+        })?;
+        let password_len = u8::try_from(password.len()).map_err(|_| {
+            UpstreamError::new(
+                FailureKind::AuthFailed,
+                Stage::Auth,
+                false,
+                "SOCKS5 password too long",
+            )
+        })?;
         // RFC 1928 + RFC 1929. All destination connections are opened through this authenticated tunnel.
-        socket.write_all(&[5, 1, 2]).await?;
-        socket.read_exact(&mut pair).await?;
+        socket.write_all(&[5, 1, 2]).await.map_err(|error| {
+            UpstreamError::io(FailureKind::AuthFailed, Stage::Auth, true, error)
+        })?;
+        socket.read_exact(&mut pair).await.map_err(|error| {
+            UpstreamError::io(FailureKind::AuthFailed, Stage::Auth, true, error)
+        })?;
         if pair != [5, 2] {
-            bail!("upstream authentication method rejected");
+            return Err(UpstreamError::new(
+                FailureKind::AuthFailed,
+                Stage::Auth,
+                false,
+                "upstream authentication method rejected",
+            ));
         }
         let mut auth = Vec::with_capacity(3 + user.len() + password.len());
         auth.extend_from_slice(&[1, user_len]);
         auth.extend_from_slice(user.as_bytes());
         auth.push(password_len);
         auth.extend_from_slice(password.as_bytes());
-        socket.write_all(&auth).await?;
+        socket.write_all(&auth).await.map_err(|error| {
+            UpstreamError::io(FailureKind::AuthFailed, Stage::Auth, true, error)
+        })?;
         auth.fill(0);
-        socket.read_exact(&mut pair).await?;
+        socket.read_exact(&mut pair).await.map_err(|error| {
+            UpstreamError::io(FailureKind::AuthFailed, Stage::Auth, true, error)
+        })?;
         if pair != [1, 0] {
-            bail!("upstream authentication rejected");
+            return Err(UpstreamError::new(
+                FailureKind::AuthFailed,
+                Stage::Auth,
+                false,
+                "upstream authentication rejected",
+            ));
         }
     } else {
-        socket.write_all(&[5, 1, 0]).await?;
-        socket.read_exact(&mut pair).await?;
+        socket.write_all(&[5, 1, 0]).await.map_err(|error| {
+            UpstreamError::io(FailureKind::AuthFailed, Stage::Auth, true, error)
+        })?;
+        socket.read_exact(&mut pair).await.map_err(|error| {
+            UpstreamError::io(FailureKind::AuthFailed, Stage::Auth, true, error)
+        })?;
         if pair != [5, 0] {
-            bail!("upstream authentication method rejected");
+            return Err(UpstreamError::new(
+                FailureKind::AuthFailed,
+                Stage::Auth,
+                false,
+                "upstream authentication method rejected",
+            ));
         }
     }
+    Ok(())
+}
+
+/// Sends a SOCKS5 CONNECT request for `destination` and consumes the reply.
+/// Reply codes 1 and 3 to 6 are transient `ConnectRejected` failures.
+pub(crate) async fn request_connect<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: &mut S,
+    destination: SocketAddr,
+) -> Result<(), UpstreamError> {
     let mut request = vec![5, 1, 0];
     match destination.ip() {
         IpAddr::V4(v) => {
@@ -119,44 +99,90 @@ pub(super) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
         }
     }
     request.extend_from_slice(&destination.port().to_be_bytes());
-    socket.write_all(&request).await?;
+    socket.write_all(&request).await.map_err(|error| {
+        UpstreamError::io(
+            FailureKind::ConnectRejected,
+            Stage::ConnectTarget,
+            true,
+            error,
+        )
+    })?;
     let mut reply = [0; 4];
-    socket.read_exact(&mut reply).await?;
+    socket.read_exact(&mut reply).await.map_err(|error| {
+        UpstreamError::io(
+            FailureKind::ConnectRejected,
+            Stage::ConnectTarget,
+            true,
+            error,
+        )
+    })?;
     if reply[0] != 5 || reply[1] != 0 {
         if reply[0] == 5 && matches!(reply[1], 1 | 3 | 4 | 5 | 6) {
-            return Err(UpstreamUnavailable.into());
+            return Err(UpstreamError::new(
+                FailureKind::ConnectRejected,
+                Stage::ConnectTarget,
+                true,
+                "upstream unavailable",
+            ));
         }
-        bail!(
-            "upstream destination unavailable (version {}, reply {})",
-            reply[0],
-            reply[1]
-        );
+        return Err(UpstreamError::new(
+            FailureKind::ConnectRejected,
+            Stage::ConnectTarget,
+            false,
+            format!(
+                "upstream destination unavailable (version {}, reply {})",
+                reply[0], reply[1]
+            ),
+        ));
     }
     let count = match reply[3] {
         1 => 4,
         4 => 16,
-        3 => usize::from(socket.read_u8().await?),
-        _ => bail!("invalid upstream response"),
+        3 => usize::from(socket.read_u8().await.map_err(|error| {
+            UpstreamError::io(
+                FailureKind::ConnectRejected,
+                Stage::ConnectTarget,
+                true,
+                error,
+            )
+        })?),
+        _ => {
+            return Err(UpstreamError::new(
+                FailureKind::Protocol,
+                Stage::ConnectTarget,
+                false,
+                "invalid upstream response",
+            ));
+        }
     };
     let mut ignored = vec![0; count + 2];
-    socket.read_exact(&mut ignored).await?;
+    socket.read_exact(&mut ignored).await.map_err(|error| {
+        UpstreamError::io(
+            FailureKind::ConnectRejected,
+            Stage::ConnectTarget,
+            true,
+            error,
+        )
+    })?;
     Ok(())
 }
 
-/// Whether a timed connection attempt failed transiently: a timeout, an I/O error or
-/// [`UpstreamUnavailable`]. Transient upstream failures may rotate the SID; destination policy
-/// and DNS failures never reach this check.
-pub(super) fn transient<T>(attempt: &Result<Result<T>, tokio::time::error::Elapsed>) -> bool {
-    match attempt {
-        Err(_) => true,
-        Ok(Err(error)) => error.is::<std::io::Error>() || error.is::<UpstreamUnavailable>(),
-        Ok(Ok(_)) => false,
-    }
+/// Requests `destination`, authenticating with username/password when provided, and leaves
+/// `socket` positioned right after the reply.
+#[cfg(test)]
+pub(crate) async fn handshake<S: AsyncRead + AsyncWrite + Unpin>(
+    socket: &mut S,
+    credentials: Option<(&str, &str)>,
+    destination: SocketAddr,
+) -> Result<(), UpstreamError> {
+    negotiate(socket, credentials).await?;
+    request_connect(socket, destination).await
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::error::Error as _;
     use std::time::Duration;
     use tokio::io::DuplexStream;
 
@@ -193,7 +219,10 @@ mod tests {
 
     /// Runs `handshake` against `script` on the server end. On success returns the client end for
     /// further reads; on failure drops it first, so the script observes end of stream.
-    async fn exchange<F, Fut>(destination: SocketAddr, script: F) -> Result<DuplexStream>
+    async fn exchange<F, Fut>(
+        destination: SocketAddr,
+        script: F,
+    ) -> std::result::Result<DuplexStream, UpstreamError>
     where
         F: FnOnce(DuplexStream) -> Fut,
         Fut: std::future::Future<Output = ()> + Send + 'static,
@@ -212,7 +241,7 @@ mod tests {
     }
 
     /// Full exchange to the default destination with `reply` as the server's CONNECT reply.
-    async fn reply_with(reply: Vec<u8>) -> Result<DuplexStream> {
+    async fn reply_with(reply: Vec<u8>) -> std::result::Result<DuplexStream, UpstreamError> {
         exchange(destination(), move |mut server| async move {
             authenticate(&mut server).await;
             expect(&mut server, &[5, 1, 0, 1, 93, 184, 216, 34, 1, 187]).await;
@@ -223,10 +252,6 @@ mod tests {
 
     async fn assert_sentinel_next(mut client: DuplexStream) {
         assert_eq!(client.read_u8().await.unwrap(), SENTINEL);
-    }
-
-    fn not_transient(error: anyhow::Error) -> bool {
-        !transient::<()>(&Ok(Err(error)))
     }
 
     #[tokio::test]
@@ -278,7 +303,9 @@ mod tests {
         .await;
         let error = result.unwrap_err();
         assert_eq!(error.to_string(), "upstream authentication method rejected");
-        assert!(not_transient(error));
+        assert_eq!(error.kind, FailureKind::AuthFailed);
+        assert_eq!(error.stage, Stage::Auth);
+        assert!(!error.transient);
     }
 
     #[tokio::test]
@@ -292,15 +319,17 @@ mod tests {
         .await;
         let error = result.unwrap_err();
         assert_eq!(error.to_string(), "upstream authentication rejected");
-        assert!(not_transient(error));
+        assert_eq!(error.kind, FailureKind::AuthFailed);
+        assert!(!error.transient);
     }
 
     #[tokio::test]
     async fn unavailable_replies_are_transient() {
         for code in [1, 3, 4, 5, 6] {
             let error = reply_with(vec![5, code, 0, 1]).await.unwrap_err();
-            assert!(error.is::<UpstreamUnavailable>(), "{code}: {error}");
-            assert!(transient::<()>(&Ok(Err(error))), "{code}");
+            assert_eq!(error.kind, FailureKind::ConnectRejected, "{code}: {error}");
+            assert_eq!(error.stage, Stage::ConnectTarget);
+            assert!(error.transient, "{code}");
         }
     }
 
@@ -308,20 +337,21 @@ mod tests {
     async fn other_reply_failures_are_not_transient() {
         for (version, code) in [(5, 2), (5, 7), (5, 8), (4, 0)] {
             let error = reply_with(vec![version, code, 0, 1]).await.unwrap_err();
-            assert!(!error.is::<UpstreamUnavailable>(), "{version}/{code}");
+            assert_eq!(error.kind, FailureKind::ConnectRejected, "{version}/{code}");
+            assert!(!error.transient, "{version}/{code}");
             assert_eq!(
                 error.to_string(),
                 format!("upstream destination unavailable (version {version}, reply {code})")
             );
-            assert!(not_transient(error), "{version}/{code}");
         }
     }
 
     #[tokio::test]
     async fn invalid_address_type_is_rejected() {
         let error = reply_with(vec![5, 0, 0, 9]).await.unwrap_err();
+        assert_eq!(error.kind, FailureKind::Protocol);
         assert_eq!(error.to_string(), "invalid upstream response");
-        assert!(not_transient(error));
+        assert!(!error.transient);
     }
 
     #[tokio::test]
@@ -332,8 +362,9 @@ mod tests {
         })
         .await;
         let error = result.unwrap_err();
-        assert!(error.is::<std::io::Error>(), "{error}");
-        assert!(transient::<()>(&Ok(Err(error))));
+        assert!(error.source().is_some(), "{error}");
+        assert_eq!(error.kind, FailureKind::AuthFailed);
+        assert!(error.transient);
     }
 
     #[tokio::test]
@@ -348,6 +379,7 @@ mod tests {
                 .await
                 .unwrap_err();
             assert_eq!(error.to_string(), message);
+            assert!(!error.transient);
             drop(client);
             let mut sent = Vec::new();
             server.read_to_end(&mut sent).await.unwrap();
@@ -375,14 +407,5 @@ mod tests {
         tokio::time::timeout(Duration::from_secs(5), run)
             .await
             .unwrap();
-    }
-
-    #[tokio::test]
-    async fn timeout_and_success_classification() {
-        let elapsed = tokio::time::timeout(Duration::ZERO, std::future::pending::<()>())
-            .await
-            .unwrap_err();
-        assert!(transient::<()>(&Err(elapsed)));
-        assert!(!transient(&Ok(Ok(()))));
     }
 }

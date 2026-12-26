@@ -587,14 +587,20 @@ test('a delayed old-identity 401 cannot stop a freshly verified session',async t
   assert.equal(localStorage.getItem(storageKey),'b'.repeat(64));
 });
 
-test('search sends an optional SOCKS5 proxy only when provided', async t => {
+test('search sends an optional socks5/http/https proxy only when provided', async t => {
   const e = environment(t); await e.proxy.init();
   const proxyUrl = 'socks5://user:password@proxy.example.com:1080';
+  const httpProxy = 'http://user:password@proxy.example.com:8080';
+  const httpsProxy = 'https://user:password@proxy.example.com:8443';
   await e.proxy.search({url:'example.com',country:'us'});
   await e.proxy.search({url:'example.com',country:'us',proxy:'  ' + proxyUrl + '  '});
+  await e.proxy.search({url:'example.com',country:'us',proxy:httpProxy});
+  await e.proxy.search({url:'example.com',country:'us',proxy:httpsProxy});
   const bodies = e.requests.filter(r => r.url.endsWith('/sessions')).map(r => JSON.parse(r.options.body));
   assert.equal('proxy' in bodies[0], false);
   assert.equal(bodies[1].proxy, proxyUrl);
+  assert.equal(bodies[2].proxy, httpProxy);
+  assert.equal(bodies[3].proxy, httpsProxy);
 });
 
 test('invalid proxy input type is rejected before any session request', async t => {

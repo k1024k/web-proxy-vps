@@ -5,7 +5,8 @@
 # 2. No tracked text holds a private key block.
 # 3. No tracked text holds an absolute home-directory path.
 # 4. Every workflow runs-on line names a self-hosted CI pool label, the dispatch size input with a
-#    ci-8cpu, ci-16cpu or ci-32cpu default, or ubuntu-latest in the two Maestro workflows only.
+#    ci-8cpu, ci-16cpu or ci-32cpu default, or ubuntu-latest in build.yml and the two Maestro
+#    workflows only.
 # 5. No workflow uses pull_request_target.
 # 6. Every workflow action is a local path or pinned to a full commit SHA.
 # Prints every finding, one ::error:: line per failed check, and exits 1 if any check failed.
@@ -39,13 +40,13 @@ while IFS=: read -r file line text; do
     continue
   fi
   case "$file" in
-    .github/workflows/maestro-policy.yml | .github/workflows/maestro-queue.yml)
+    .github/workflows/build.yml | .github/workflows/maestro-policy.yml | .github/workflows/maestro-queue.yml)
       if [[ $text =~ $github_re ]]; then
         continue
       fi
       ;;
   esac
-  fail "$file:$line: runs-on must be [self-hosted, ci-Ncpu] (N = 2, 4, 8, 16 or 32), [self-hosted, \"\${{ inputs.size || 'ci-Ncpu' }}\"] (N = 8, 16 or 32), or ubuntu-latest in maestro-policy.yml and maestro-queue.yml"
+  fail "$file:$line: runs-on must be [self-hosted, ci-Ncpu] (N = 2, 4, 8, 16 or 32), [self-hosted, \"\${{ inputs.size || 'ci-Ncpu' }}\"] (N = 8, 16 or 32), or ubuntu-latest in build.yml, maestro-policy.yml and maestro-queue.yml"
 done < <(git grep -nE -e 'runs-on:' -- '.github/workflows/')
 
 if git grep -nF -e 'pull_request_target' -- '.github/workflows/'; then

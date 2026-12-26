@@ -27,8 +27,14 @@ assert.notEqual(preflight.headers.get('access-control-allow-credentials'),'true'
 await api('sessions',{method:'POST',body:{},expected:422});
 await api('sessions',{method:'POST',body:{country:'us',captchaToken:'legacy'},expected:422});
 await api('sessions',{method:'POST',body:{country:'xx'},expected:400});
-assert.equal((await api('sessions',{method:'POST',body:{country:'us',proxy:'http://proxy.example.com:1080'},expected:400})).code,'INVALID_PROXY');
+assert.equal((await api('sessions',{method:'POST',body:{country:'us',proxy:'ftp://proxy.example.com:1080'},expected:400})).code,'INVALID_PROXY');
 assert.equal((await api('sessions',{method:'POST',body:{country:'us',proxy:'socks5://127.0.0.1:1080'},expected:400})).code,'INVALID_PROXY');
+assert.equal((await api('sessions',{method:'POST',body:{country:'us',proxy:'http://127.0.0.1:8080'},expected:400})).code,'INVALID_PROXY');
+assert.equal((await api('proxy/check',{method:'POST',body:{},expected:422})).code,'INVALID_INPUT');
+assert.equal((await api('proxy/check',{method:'POST',body:{proxy:''},expected:400})).code,'INVALID_PROXY');
+assert.equal((await api('proxy/check',{method:'POST',body:{proxy:'ftp://proxy.example.com:1080'},expected:400})).code,'INVALID_PROXY');
+assert.equal((await api('proxy/check',{method:'POST',body:{proxy:'https://127.0.0.1:8443'},expected:400})).code,'INVALID_PROXY');
+await api('proxy/check',{method:'POST',body:{proxy:'socks5://1.1.1.1:1080'},origin:'https://untrusted.invalid',expected:403});
 const first=await api('sessions',{method:'POST',body:{country:'us'}});
 assert.equal(first.credential.length,64);assert.equal(first.session.developmentIdentity,undefined);assert.equal(first.proxyChanged,false);
 const identity=JSON.parse(await redis('GET',`identity:${hash(first.credential)}`));

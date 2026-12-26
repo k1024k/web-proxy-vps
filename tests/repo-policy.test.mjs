@@ -81,6 +81,13 @@ for (const [name, runsOn] of Object.entries(rejectedRunners)) {
   });
 }
 
+test('accepts ubuntu-latest in the build workflow', t => {
+  assertPasses(policy(t, {
+    [ci]: workflow('[self-hosted, ci-2cpu]'),
+    '.github/workflows/build.yml': workflow('ubuntu-latest'),
+  }));
+});
+
 test('rejects ubuntu-latest in a workflow named like a Maestro one', t => {
   const file = '.github/workflows/maestro-policy-copy.yml';
   assertFails(policy(t, {[file]: workflow('ubuntu-latest')}), `${file}:4:`);

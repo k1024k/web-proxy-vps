@@ -25,6 +25,8 @@ pub struct Session {
     pub auto_renew: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub proxy: Option<Proxy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<String>,
 }
 impl Session {
     pub fn active(&self) -> bool {
@@ -40,9 +42,13 @@ impl Session {
         } else {
             "active"
         };
-        serde_json::json!({"country":self.country,"status":status,"serverTime":now_ms(),
+        let mut body = serde_json::json!({"country":self.country,"status":status,"serverTime":now_ms(),
             "expiresAt":self.expires_at,"remainingBytes":self.limit.saturating_sub(self.used),
-            "byteLimit":self.limit,"autoRenew":self.auto_renew,"connected":self.connected,"developmentIdentity":true})
+            "byteLimit":self.limit,"autoRenew":self.auto_renew,"connected":self.connected,"developmentIdentity":true});
+        if let Some(failure) = &self.failure {
+            body["failure"] = serde_json::json!(failure);
+        }
+        body
     }
 }
 impl Store {
@@ -105,6 +111,7 @@ impl Store {
                 .filter(|v| !v.is_empty())
                 .map(|v| serde_json::from_str(v))
                 .transpose()?,
+            failure: h.get("failure").filter(|v| !v.is_empty()).cloned(),
         };
         Ok(Some(s))
     }
@@ -172,6 +179,7 @@ impl Store {
             elseif redis.call('HGET',KEYS[1],'stopped')=='1' then
               redis.call('HSET',KEYS[1],'stopped',0,'sid',ARGV[2],'country',ARGV[1])
               if proxy~='' then redis.call('HSET',KEYS[1],'proxy',proxy) else redis.call('HDEL',KEYS[1],'proxy') end
+              redis.call('HDEL',KEYS[1],'failure')
               redis.call('HINCRBY',KEYS[1],'rev',1)
               return 0
             else
@@ -179,9 +187,11 @@ impl Store {
               if old~=proxy then
                 if proxy~='' then redis.call('HSET',KEYS[1],'proxy',proxy) else redis.call('HDEL',KEYS[1],'proxy') end
                 redis.call('HSET',KEYS[1],'sid',ARGV[2])
+                redis.call('HDEL',KEYS[1],'failure')
                 redis.call('HINCRBY',KEYS[1],'rev',1)
                 return 1
               end
+              redis.call('HDEL',KEYS[1],'failure')
               return 0
             end
         "#,
@@ -208,6 +218,7 @@ impl Store {
             r#"
             if redis.call('EXISTS',KEYS[1])==0 then return 0 end
             redis.call('HINCRBY',KEYS[1],'rev',1)
+            redis.call('HDEL',KEYS[1],'failure')
             if ARGV[1]=='' then redis.call('HSET',KEYS[1],'stopped',1); redis.call('HDEL',KEYS[1],'proxy')
             else redis.call('HSET',KEYS[1],'country',ARGV[1],'sid',ARGV[2]) end
             return 1
@@ -238,6 +249,25 @@ impl Store {
     }
     pub async fn reconnect(&self, session: &Session) -> Result<()> {
         let _: i64 = self.db.clone().hincr(&session.key, "rev", 1).await?;
+        let _: i64 = self.db.clone().hdel(&session.key, "failure").await?;
+        Ok(())
+    }
+    /// Records the latest proxy/upstream failure for the control page.
+    pub async fn record_failure(&self, s: &Session, owner: &str, code: &str) -> Result<()> {
+        let _: i64 = Script::new(
+            r#"
+            if redis.call('HGET',KEYS[1],'rev')~=ARGV[1]
+              or redis.call('HGET',KEYS[1],'owner')~=ARGV[2] then return 0 end
+            redis.call('HSET',KEYS[1],'failure',ARGV[3])
+            return 1
+        "#,
+        )
+        .key(&s.key)
+        .arg(s.revision)
+        .arg(owner)
+        .arg(code)
+        .invoke_async(&mut self.db.clone())
+        .await?;
         Ok(())
     }
     /// Only the current gateway owner can attest to a failed upstream connection.
@@ -287,6 +317,7 @@ impl Store {
             if ARGV[3]=='1' then redis.call('HSET',KEYS[1],'sid',ARGV[4]) end
             redis.call('HINCRBY',KEYS[1],'rev',1)
             redis.call('GETDEL',KEYS[2])
+            redis.call('HDEL',KEYS[1],'failure')
             return 1
         "#).key(&s.key).key(format!("{}:failure:{}", s.key, host.trim_end_matches('.').to_ascii_lowercase()))
             .arg(revision).arg(now_ms()).arg(if upstream {1} else {0}).arg(random_id())

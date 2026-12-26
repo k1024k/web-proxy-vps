@@ -1,0 +1,57 @@
+# GitHub-hosted Linux build for the VPS repository. The Docker build uses the
+# same Debian bookworm stages (Node 24 web assets, Rust 1.94.1 binary) as the
+# deployment Dockerfile, then uploads the binary + web assets and publishes the
+# image to GHCR on main.
+name: build
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Build Linux image
+        run: docker build --tag web-proxy-vps:${GITHUB_SHA} .
+      - name: Extract binary and web assets
+        run: |
+          mkdir -p artifact
+          container=$(docker create web-proxy-vps:${GITHUB_SHA})
+          docker cp "$container:/usr/local/bin/shifter-web" artifact/shifter-web
+          docker cp "$container:/app/web" artifact/web
+          docker rm "$container"
+          tar -czf web-proxy-linux-amd64.tar.gz -C artifact shifter-web web
+          sha256sum web-proxy-linux-amd64.tar.gz > web-proxy-linux-amd64.tar.gz.sha256
+      - name: Upload build artifact
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: web-proxy-linux-amd64
+          path: |
+            web-proxy-linux-amd64.tar.gz
+            web-proxy-linux-amd64.tar.gz.sha256
+          retention-days: 14
+      - name: Log in to GHCR
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+      - name: Publish image to GHCR
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        run: |
+          docker tag web-proxy-vps:${GITHUB_SHA} ghcr.io/${{ github.repository }}:main
+          docker tag web-proxy-vps:${GITHUB_SHA} ghcr.io/${{ github.repository }}:${GITHUB_SHA}
+          docker push ghcr.io/${{ github.repository }}:main
+          docker push ghcr.io/${{ github.repository }}:${GITHUB_SHA}

@@ -4,7 +4,7 @@ A web proxy that combines **Scramjet in the browser**, **HAProxy (local TCP or H
 
 Visitors enter a website, choose an exit country, and browse inside the page without configuring their browser’s proxy settings. Each visitor receives a server-generated sticky session ID. The gateway adds the upstream credentials and country targeting on the server.
 
-**Status: shared browser SDK and optional user SOCKS5 proxy implemented.** The hosted entry point is `/sdk/v1/shifter-web-proxy.js`, exposing `ShifterWebProxy.create()`. Production API access uses site-bound anonymous bearer credentials; the legacy cookie API exists only in synthetic test mode. Sessions start directly without a CAPTCHA. This does not establish a unique-person identity or universal destination compatibility.
+**Status: shared browser SDK and optional user SOCKS5/HTTP/HTTPS proxy implemented.** The hosted entry point is `/sdk/v1/shifter-web-proxy.js`, exposing `ShifterWebProxy.create()`. Production API access uses site-bound anonymous bearer credentials; the legacy cookie API exists only in synthetic test mode. Sessions start directly without a CAPTCHA. This does not establish a unique-person identity or universal destination compatibility.
 
 For the product overview, see [README.md](README.md). An offline HTML version of this guide is included at [docs/engineering.html](docs/engineering.html).
 
@@ -33,23 +33,23 @@ For the product overview, see [README.md](README.md). An offline HTML version of
 
 ## What is included
 
-- Trusted browsing controls: destination input, country selector, Browse, Back, Forward, Reload, Stop, remaining time, remaining bytes, and status messages.
+- Trusted browsing controls: destination input, optional proxy field with a proxy test, Browse, Back, Forward, Reload, Stop, remaining time, remaining bytes, and status messages.
 - An embedded Scramjet runtime using bare-mux and libcurl transport.
 - Two Rust gateway replicas, a Rust session API, Redis, and an HAProxy connection balancer.
 - Country selection and a cryptographically random 128-bit SID per browsing assignment.
 - Shared time/byte allowances, single-use transport tickets, one active connection per visitor, stream admission limits, revocation, and expiry.
-- An authenticated SOCKS5 connector that forwards each destination stream through the session's optional user-supplied SOCKS5 proxy, an optional configured Shifter-compatible regional endpoint, or the gateway's local network.
+- A proxy connector that forwards each destination stream through the session's optional user-supplied SOCKS5/HTTP/HTTPS proxy, an optional configured Shifter-compatible regional endpoint, or the gateway's local network.
 - Synthetic destination/login fixtures, integration checks, outage tests, and a 1,000-session load test.
 - Explicit, bounded live smoke tests for country targeting, sampled sticky IP behavior, and TLS forwarding.
 - Example configuration files and a bootstrap script that creates ignored local copies.
 
-The SDK has no CAPTCHA flow; sessions start directly with anonymous bearer identity. An optional user SOCKS5 proxy is restricted to public addresses. Fingerprint identity is not part of this integration.
+The SDK has no CAPTCHA flow; sessions start directly with anonymous bearer identity. An optional user SOCKS5/HTTP/HTTPS proxy is restricted to public addresses. Fingerprint identity is not part of this integration.
 
 ## Web proxy page example
 
 `web/control/index.html` is a minimal Chinese control page with a browser toolbar. Its `app.js` is a UI adapter: it consumes SDK state and invokes methods; API calls, runtime messages, polling, expiry, and cleanup live in the SDK. `web/control/minimal.html` demonstrates a different minimal Chinese interface using the same library.
 
-Search validates the address and the optional SOCKS5 proxy, then creates or resumes a session directly. There is no CAPTCHA modal or challenge step. Navigation, reload, and location changes within an active session reuse the session. The control page hides the proxy field in browsing mode; its value is sent only when non-empty.
+Search validates the address and the optional proxy (`socks5://`, `http://`, or `https://`), then creates or resumes a session directly. There is no CAPTCHA modal or challenge step. Navigation, reload, and location changes within an active session reuse the session. The control page hides the proxy field in browsing mode; its value is sent only when non-empty. A **测试代理** button calls `POST /api/v1/proxy/check` and reports each step and the failure stage before browsing.
 
 The browser retains Back, Forward, Reload, the URL field, time/data allowance, End session, and resume controls. The minimal control page fixes the country to `us` and omits country selection, login, site navigation, landing-page, FAQ, footer, and country-picker UI for personal use. The website owns these visuals and the loading overlay. The SDK owns the destination iframe and emits state for the website to render.
 
@@ -139,11 +139,15 @@ The gateway explicitly flushes queued Wisp CONTINUE packets after reading upload
 
 Gateway DNS lookups for one hostname share an in-flight result, with at most 512 cached entries lasting 30 seconds. This includes the shared Shifter upstream hostname, avoiding a separate lookup for every destination stream. One failed lookup is retried within the existing connection timeout. Every resolved destination address still passes the destination policy, and the validated IP is pinned in the SOCKS request. `RUST_LOG=shifter_web=debug` enables connection-stage diagnostics without logging destination URLs, session IDs, or upstream credentials; the default remains `shifter_web=info`.
 
-### Optional SOCKS5 proxy and upstream
+### Optional user proxy and upstream
 
-The control page offers an optional `SOCKS5 代理（可选）` field. A non-empty value must be `socks5://[user:password@]host:port`; percent-encoded credentials are decoded, credentials must be printable ASCII (at most 255 bytes each), and the whole value is at most 512 bytes. Paths, queries, fragments, non-ASCII input, and empty credentials are rejected. The proxy host must be a public address: `localhost`, `.local`, `.internal`, `*.shifter.io`, private/reserved/loopback/link-local/CGNAT/ULA ranges are rejected. Hostnames are resolved and re-validated before every connection so DNS rebinding cannot point the gateway at an internal address. Error responses never echo the submitted value.
+The control page offers an optional `代理（可选）` field and a `测试代理` button. A non-empty value must be `socks5://`, `http://`, or `https://` followed by `[user:password@]host:port`; percent-encoded credentials are decoded, credentials must be printable ASCII (at most 255 bytes each), and the whole value is at most 512 bytes. Paths, queries, fragments, non-ASCII input, and empty credentials are rejected. The proxy host must be a public address: `localhost`, `.local`, `.internal`, `*.shifter.io`, private/reserved/loopback/link-local/CGNAT/ULA ranges are rejected. Hostnames are resolved and re-validated before every connection so DNS rebinding cannot point the gateway at an internal address. Error responses never echo the submitted value.
 
-The parsed proxy is stored in the Redis session hash (`proxy` field) and included in the 30-second single-use ticket; it is removed on Stop and never returned in API responses or logs. When an active session changes proxy, the API rotates the revision and SID and reports `proxyChanged: true` so the SDK clears and reopens the runtime. Invalid proxy input returns `400 INVALID_PROXY`.
+`socks5://` uses RFC 1928 and optional RFC 1929 username/password authentication. `http://` sends `CONNECT host:port HTTP/1.1` with optional `Proxy-Authorization: Basic` credentials. `https://` first performs a verified TLS handshake with the proxy hostname using the webpki root store, then sends the same CONNECT request over TLS. The destination IP is always resolved and validated locally before CONNECT; the proxy never performs remote destination DNS.
+
+The parsed proxy is stored in the Redis session hash (`proxy` field) and included in the 30-second single-use ticket; it is removed on Stop and never returned in API responses or logs. When an active session changes proxy, the API rotates the revision and SID and reports `proxyChanged: true` so the SDK clears and reopens the runtime. Invalid proxy input returns `400 INVALID_PROXY`. Proxy failures are classified by stage and recorded in the session hash as `failure` (`PROXY_UNREACHABLE`, `PROXY_AUTH_FAILED`, `PROXY_CONNECT_REJECTED`, `PROXY_PROTOCOL_ERROR`, or `PROXY_NO_DATA`; configured-upstream failures use the corresponding `UPSTREAM_*` codes). The optional `session.failure` field is exposed to the control page, which shows the specific reason when a session is interrupted. A user-proxy failure is non-transient and never triggers SID rotation. When a proxy or configured upstream tunnel is established but the destination returns no byte within the idle timeout (15 seconds by default), the gateway records `PROXY_NO_DATA`/`UPSTREAM_NO_DATA` and closes the stream, distinguishing “connected but no response” from a transport interruption. Failure codes are cleared on session start/resume, Stop, country change, reconnect, and successful recovery.
+
+`POST /api/v1/proxy/check` performs a bounded four-step diagnostic without creating a session or consuming quota: resolve/validate the public proxy address and connect (including TLS for `https://`), authenticate, send CONNECT to the fixed public destination `1.1.1.1:443`, then send a TLS ClientHello and read the first returned byte. Each step has a five-second timeout. The response contains `{ok, failure, stage, message, totalMs, steps}` where `steps` lists `connect`, `auth`, `connect_target`, and `first_byte` with `ok`, `failed`, or `skipped` status. Credentials are never echoed. The destination stays fixed and public, so the diagnostic does not widen destination policy.
 
 When the session has no proxy and `UPSTREAM_HOST` is unset, the gateway connects directly to the validated destination IP from its own local network. When `UPSTREAM_HOST` is set (optionally `UPSTREAM_PORT`, default 443), the gateway keeps the Shifter-compatible authenticated SOCKS5 path: credentials come from `CREDENTIALS_FILE` (default `/run/secrets/shifter_credentials`) and the routing username uses `SHIFTER_REGION`, country, SID, and pool flags as described below. Destination hostnames are always resolved locally by the gateway and the validated IP is sent to the SOCKS5 proxy; remote `socks5h` resolution is not used.
 
@@ -163,7 +167,7 @@ Deploy the updated runtime assets to **every serving region**, along with immuta
 
 Maintain source only under `web/sdk/src/`. `node scripts/build-sdk.mjs <version>` creates/verifies immutable files and a SHA-256 manifest. With no argument the script verifies the newest published assets against source, independently of the loader. It rejects changed content for an existing version. Deploy the new release files to every serving replica and verify them there before promoting `RELEASE` in `web/sdk/v1/shifter-web-proxy.js` as a separate change.
 
-The loader uses `Cache-Control: public, no-cache`; release assets use a one-year immutable cache. Each page imports one fixed release. Rollback changes the loader's release target; existing page instances keep their release until reloaded. Retain old release directories. v1 releases must preserve protocol 1 so the runtime supports the current and previous SDK release; introduce `/sdk/v2/` for a breaking contract. Release 1.0.4 adds runtime heartbeat detection and replacement without a new verification, plus an embeddable worker failure document. Release 1.0.3 adds silent status-check retries and removes connection/slow-page notices. The accompanying runtime fixes injected WASM routing and unsupported request-stream transfers. Release 1.0.2 adds bounded proxy recovery. Release 1.0.13 adds the optional per-session SOCKS5 proxy, and 1.0.14 removes the CAPTCHA modal and `captchaToken` field. Releases 1.0.0–1.0.12 remain available for rollback.
+The loader uses `Cache-Control: public, no-cache`; release assets use a one-year immutable cache. Each page imports one fixed release. Rollback changes the loader's release target; existing page instances keep their release until reloaded. Retain old release directories. v1 releases must preserve protocol 1 so the runtime supports the current and previous SDK release; introduce `/sdk/v2/` for a breaking contract. Release 1.0.4 adds runtime heartbeat detection and replacement without a new verification, plus an embeddable worker failure document. Release 1.0.3 adds silent status-check retries and removes connection/slow-page notices. The accompanying runtime fixes injected WASM routing and unsupported request-stream transfers. Release 1.0.2 adds bounded proxy recovery. Release 1.0.13 adds the optional per-session SOCKS5 proxy, 1.0.14 removes the CAPTCHA modal and `captchaToken` field, and 1.0.15 updates proxy validation messages for SOCKS5/HTTP/HTTPS support. Releases 1.0.0–1.0.14 remain available for rollback.
 
 Deploy the API and assets before changing website adapters, and disable the old production session creation at that cutover. Old cookie sessions are not imported: visitors receive a new origin-scoped anonymous identity. Update Redis ACLs before deploying; missing permissions fail closed.
 
@@ -184,7 +188,7 @@ Visitor browser
                  |-- redeems Wisp ticket and claims connection ownership
                  |-- validates destination and reserves destination bytes
                  |
-                 +-- optional user SOCKS5 proxy / local network / configured Shifter upstream
+                 +-- optional user SOCKS5/HTTP/HTTPS proxy / local network / configured Shifter upstream
                                                 -> destination website
 ```
 
@@ -253,7 +257,7 @@ sh scripts/configure.sh
 sh scripts/stack.sh mock
 ```
 
-Open **http://localhost:8080** to inspect the UI. Synthetic backend tests use `http://fixture.test/` and never consume paid upstream traffic. Browser Search creates a session directly without a CAPTCHA; leave the optional SOCKS5 proxy field empty for the synthetic mock upstream. Use the disposable SDK runner below for automated checks.
+Open **http://localhost:8080** to inspect the UI. Synthetic backend tests use `http://fixture.test/` and never consume paid upstream traffic. Browser Search creates a session directly without a CAPTCHA; leave the optional proxy field empty for the synthetic mock upstream. Use the disposable SDK runner below for automated checks.
 
 The fixture displays the configured exit country and a synthetic assignment marker. It provides a JavaScript fetch, navigation links, redirects, a synthetic username form, and a second virtual origin for cookie-isolation checks. Use only synthetic identities with the fixture.
 
@@ -276,7 +280,7 @@ sh scripts/stack.sh down
 
 ## Using a real Shifter account
 
-By default the gateway connects directly from its local network, and each session may supply an optional public SOCKS5 proxy on the control page. A Shifter-compatible authenticated upstream is optional. The repository does not include a real credential file or a path to anyone’s existing secrets.
+By default the gateway connects directly from its local network, and each session may supply an optional public SOCKS5/HTTP/HTTPS proxy on the control page. A Shifter-compatible authenticated upstream is optional. The repository does not include a real credential file or a path to anyone’s existing secrets.
 
 To configure the optional Shifter-compatible upstream, create a private local file from the placeholder schema:
 
@@ -316,7 +320,7 @@ sh scripts/stack.sh live
 
 The default local Compose example does not mount the credential file. Add a secret and mount to gateways only when `UPSTREAM_HOST` is configured. The non-root container user must be able to read the mount under your Docker engine’s host-file permission mapping. If access fails, provision a suitably owned/group-readable secret for UID 10001; do not solve it by committing the file or making the secret world-readable.
 
-The default regional hostname is `blr.p.shifter.io:443`. The selected exit country remains independent of this regional ingress setting. When no upstream is configured, the exit address is the gateway's own network address or the session's user-supplied SOCKS5 proxy.
+The default regional hostname is `blr.p.shifter.io:443`. The selected exit country remains independent of this regional ingress setting. When no upstream is configured, the exit address is the gateway's own network address or the session's user-supplied proxy.
 
 Switching between mock and live recreates the application containers and interrupts current requests. The profiles use separate Redis databases: mock uses DB 1; live development uses DB 0. The live command removes the orphaned mock fixture container.
 
@@ -337,7 +341,7 @@ Edit the ignored `.env.production` generated from `deploy/production.example.env
 - Set `REDIS_NETWORK` to the existing Redis Docker network. It must be an internal bridge with IPv4/IPv6 gateway mode `isolated`, no Redis published ports, and only Redis/API/gateways as members. HAProxy never joins it. For Redis on separate private infrastructure, adapt the application state-network attachment and firewall policy to that deployment; the supplied Compose topology assumes a shared Docker network.
 - Set `REDIS_URL_SECRET_FILE` to an ignored file containing `rediss://USER:URL_ENCODED_PASSWORD@PRIVATE_REDIS_HOST:6379/0` for production Redis with verified TLS. The hostname must resolve only to private addresses. Use a dedicated named ACL user, with unauthenticated default access disabled. Production requires TLS with certificate and hostname verification for client and replication traffic, as specified by the Redis security rule.
 - Use `rediss://`. For a private CA place its PEM bundle at `.secrets/redis-tls/ca.crt` and set `REDIS_CA_FILE=/run/redis-tls/ca.crt`. For a system-trusted CA, leave this variable empty. TLS certificate and hostname verification cannot be disabled. Mutual TLS client certificates are not configured by this example.
-- Optional: set `UPSTREAM_HOST` (and `UPSTREAM_PORT`, default 443) and mount the Shifter-compatible credential file to gateways only if you want an authenticated upstream. Without it, gateways connect directly from their local network or use the per-session SOCKS5 proxy. Ensure any mounted secret and the Redis CA are readable by container UID 10001, while restricting host access. HAProxy must be able to read its private keys. Never bake these files into images.
+- Optional: set `UPSTREAM_HOST` (and `UPSTREAM_PORT`, default 443) and mount the Shifter-compatible credential file to gateways only if you want an authenticated upstream. Without it, gateways connect directly from their local network or use the per-session proxy. Ensure any mounted secret and the Redis CA are readable by container UID 10001, while restricting host access. HAProxy must be able to read its private keys. Never bake these files into images.
 
 The least-privilege Redis ACL tested for application traffic permits `~daily:* ~ticket:* ~identity:*` keys and commands `+get +set +ping +hello +select +client|setinfo +evalsha +script|load +exists +hset +pexpireat +hget +hincrby +hgetall +hdel +setex +getdel`. Apply this to a dedicated application user through your existing Redis administration process; do not replace operational or replication ACLs with this list.
 
@@ -359,7 +363,7 @@ docker compose --env-file .env.production -f compose.production.yaml up -d --no-
 
 Recreating HAProxy interrupts active Wisp connections. Schedule renewal deployment accordingly. Production uses site-bound anonymous bearer credentials; only synthetic test mode enables the legacy cookie API.
 
-Use the shared SDK integration above on either allowed website. The production ingress serves the library and runtime on `proxy.example.net`; `/api/v1/*` routes to the API service. The API has an outbound network for optional SOCKS5 proxy hostname resolution and remains attached to private Redis.
+Use the shared SDK integration above on either allowed website. The production ingress serves the library and runtime on `proxy.example.net`; `/api/v1/*` routes to the API service. The API has an outbound network for optional user-proxy hostname resolution and remains attached to private Redis.
 
 Validate HTTPS locally with a disposable production-mode stack:
 
@@ -378,7 +382,7 @@ The example Compose environment supplies the following defaults. Customize the i
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `UPSTREAM_HOST` | Empty | Optional Shifter-compatible upstream host; empty connects from the gateway's local network or the session's SOCKS5 proxy |
+| `UPSTREAM_HOST` | Empty | Optional Shifter-compatible upstream host; empty connects from the gateway's local network or the session's proxy |
 | `UPSTREAM_PORT` | `443` | Optional upstream port when `UPSTREAM_HOST` is set |
 | `DOH_URL` | Empty | Optional HTTPS DNS-over-HTTPS JSON endpoint (for example `https://dns.google/resolve`) for destination and proxy-host lookups; returned addresses still pass the full destination policy. Useful when a local TUN proxy returns fake-IP answers such as `198.18.0.0/15` that the policy rejects |
 | `SHIFTER_REGION` | `blr` | Explicit Shifter ingress region (used with the optional upstream) |
@@ -424,7 +428,7 @@ These advanced settings are set in the local Compose environment or supplied whe
 
 Country availability is generated from the [Shifter session-manager weights](https://github.com/leftclick-io/session-manager/blob/master/config/weights.json). Sum only `shifter` leaf counts within each country in `locations`; include countries with a total **strictly greater than 250**. The current snapshot yields **54 countries**, which form `SHIFTER_POOL_COUNTRIES`. This is a weights-based snapshot, not a live availability check. A separate, hand-maintained `GLOBAL_POOL_COUNTRIES` list in `src/config.rs` adds 66 countries routed through the global pool, so 120 countries are selectable. The two lists must not overlap; the importer refuses to run when a newly eligible country is still listed in the global pool. Both the country API and gateway validation use the combined allowlist. Missing or unlisted countries are rejected; country targeting is never silently omitted.
 
-The minimal Chinese control page fixes the country to `us` and has no country field, picker, flags, login, navigation, landing page, FAQ, or footer; the URL and optional SOCKS5 proxy fields sit beside the browsing controls for personal use. The SDK still accepts any two-letter country code from the combined allowlist, and `web/control/minimal.html` uses the same fixed `us` country. Country flag SVGs remain under `web/control/assets/flags/` for the country availability test and optional integrations.
+The minimal Chinese control page fixes the country to `us` and has no country field, picker, flags, login, navigation, landing page, FAQ, or footer; the URL and optional proxy fields (with the proxy test button) sit beside the browsing controls for personal use. The SDK still accepts any two-letter country code from the combined allowlist, and `web/control/minimal.html` uses the same fixed `us` country. Country flag SVGs remain under `web/control/assets/flags/` for the country availability test and optional integrations.
 
 To refresh, obtain the latest weights JSON through authenticated GitHub access into an ignored location or outside the repository, then run:
 
@@ -530,17 +534,18 @@ All SDK API calls use `/api/v1`. Send the embedding site's exact `Origin`; authe
 | Route | Body | Result |
 | --- | --- | --- |
 | `GET /api/v1/config` | None | Countries, site ID, runtime origin, protocol version |
-| `POST /api/v1/sessions` | `{country, proxy?}` | `{session, credential, proxyChanged}`; credential returned only for a new identity; proxy is an optional `socks5://` address |
-| `GET /api/v1/session` | None | Current allowance and status |
+| `POST /api/v1/sessions` | `{country, proxy?}` | `{session, credential, proxyChanged}`; credential returned only for a new identity; proxy is an optional `socks5://`, `http://`, or `https://` address |
+| `GET /api/v1/session` | None | Current allowance, status, and optional `failure` code |
 | `POST /api/v1/session/tickets` | None | One-use ticket, session revision, 30-second TTL, runtime origin |
 | `POST /api/v1/session/country` | `{country}` | Updated assignment; allowance retained |
-| `POST /api/v1/session/reconnect` | None | Old connection revision revoked |
+| `POST /api/v1/session/reconnect` | None | Old connection revision revoked; clears `failure` |
 | `POST /api/v1/session/recover` | `{revision, url, reason}` | Bounded recovery; reason is `websocket` or `upstream`; returns `{status, retryAfterMs}` |
+| `POST /api/v1/proxy/check` | `{proxy}` | Four-step proxy diagnostic (`connect`, `auth`, `connect_target`, `first_byte`); no session or quota used; origin checked |
 | `DELETE /api/v1/session` | None | Stopped access |
 
-Public session fields are `country`, `status`, `serverTime`, `expiresAt`, `remainingBytes`, `byteLimit`, and `connected`. Times are Unix milliseconds; upstream credentials/SID are private.
+Public session fields are `country`, `status`, `serverTime`, `expiresAt`, `remainingBytes`, `byteLimit`, `connected`, and optionally `failure` after a proxy/upstream failure. Times are Unix milliseconds; upstream credentials/SID are private.
 
-Error responses use `{code, error}`. Codes include `ORIGIN_DENIED`, `AUTH_REQUIRED`, `NO_SESSION`, `INVALID_INPUT`, `INVALID_COUNTRY`, `INVALID_PROXY`, `SESSION_ENDED`, `RECOVERY_UNAVAILABLE`, and `STORAGE_UNAVAILABLE`. An invalid saved credential returns 401; the SDK discards it and the visitor retries Search.
+Error responses use `{code, error}`. Codes include `ORIGIN_DENIED`, `AUTH_REQUIRED`, `NO_SESSION`, `INVALID_INPUT`, `INVALID_COUNTRY`, `INVALID_PROXY`, `SESSION_ENDED`, `RECOVERY_UNAVAILABLE`, and `STORAGE_UNAVAILABLE`. Session `failure` values use `PROXY_UNREACHABLE`, `PROXY_AUTH_FAILED`, `PROXY_CONNECT_REJECTED`, `PROXY_PROTOCOL_ERROR`, `PROXY_NO_DATA`, and the `UPSTREAM_*` equivalents. An invalid saved credential returns 401; the SDK discards it and the visitor retries Search.
 
 The runtime keeps `/wisp/?ticket=...` and `/wisp/<ticket>/` WebSocket routes. Only its exact Origin can redeem tickets. Forged/reused/expired tickets, unavailable sessions, ownership conflicts, regional mismatches, and Redis failures deny access. `/settings` exposes only allowed parent origins and protocol versions. `/health` and `/metrics` stay internal at the production ingress.
 
@@ -555,9 +560,9 @@ For each destination stream, the gateway:
 1. Checks stream type, concurrent-stream admission, and the shared rate bucket.
 2. Allows only TCP destination ports 80 and 443; UDP is rejected.
 3. Resolves the requested hostname locally, validates the returned addresses, and rejects blocked destinations.
-4. Selects the connector: the session's validated user SOCKS5 proxy, the configured Shifter-compatible upstream (building the routing username from the immutable authorized session context), or a direct connection from the gateway's local network.
-5. Authenticates with SOCKS5 when using a proxy/upstream and requests the validated destination IP.
-6. Forwards bytes while enforcing quota, idle timeout, expiry, and revocation.
+4. Selects the connector: the session's validated user SOCKS5/HTTP/HTTPS proxy, the configured Shifter-compatible upstream (building the routing username from the immutable authorized session context), or a direct connection from the gateway's local network.
+5. Connects through the proxy/upstream (SOCKS5 negotiation, HTTP CONNECT, or HTTPS proxy TLS then CONNECT) and requests the validated destination IP.
+6. Forwards bytes while enforcing quota, idle timeout, expiry, and revocation. When a proxy/upstream tunnel is established but no destination byte arrives within the idle timeout, it records `PROXY_NO_DATA`/`UPSTREAM_NO_DATA` and closes the stream.
 
 The username format is:
 
@@ -567,7 +572,7 @@ customer-<account>-country-<country>-strict-true-sid-<128-bit-random-hex>-ttl-18
 
 The final `pool-shifter` flag restricts upstream assignments to the Shifter pool. The gateway adds it server-side for `SHIFTER_POOL_COUNTRIES` and omits it for `GLOBAL_POOL_COUNTRIES`, which use the global pool. Visitors cannot choose or override the pool; it follows from the country.
 
-Account syntax and SOCKS5 credential lengths are validated. A user-supplied proxy has no credentials for anonymous access or uses RFC 1929 username/password authentication. Proxy authentication failures do not trigger a direct-connect fallback. Authenticated upstream sockets are not shared between sessions.
+Account syntax and SOCKS5 credential lengths are validated. A user-supplied proxy uses anonymous or RFC 1929 SOCKS5 authentication, HTTP CONNECT with optional Basic `Proxy-Authorization`, or HTTPS proxy TLS verification followed by CONNECT. Proxy authentication failures do not trigger a direct-connect fallback. User-proxy connection failures are classified by stage and stored as non-transient session failure codes, so they never rotate the SID; configured upstream failures retain their existing recovery semantics. Authenticated upstream sockets are not shared between sessions.
 
 The destination policy rejects private/reserved IPv4/IPv6 ranges, loopback, link-local, multicast, mapped/translation ranges, local/internal names, Shifter infrastructure hostnames, and the configured upstream’s resolved addresses. A user-supplied proxy host must also be a public address and is re-resolved and re-validated before each connection. DNS answers containing a blocked address are rejected rather than selecting a different answer. Connecting to the validated IP prevents a second, unchecked destination DNS lookup by the upstream proxy.
 
@@ -706,7 +711,7 @@ This command refuses live mode and clears only this project’s mock Redis DB 1.
 
 ### Explicit live smoke checks
 
-With live development mode (direct or user-SOCKS5 by default, or after configuring the optional upstream):
+With live development mode (direct or user proxy by default, or after configuring the optional upstream):
 
 ```sh
 sh scripts/stack.sh live
@@ -813,6 +818,7 @@ The runtime listener balances independent HTTP connections as well as WebSocket 
 | Fixture hostname fails in live mode | Fixture mappings are test-only. Start the mock profile for fixture checks. |
 | Redis is paused after interrupted outage testing | Inspect the project, then use `docker compose unpause redis` and `docker compose start gateway-a gateway-b`. |
 | Control page shows “连接中断” with no notice on a local TUN proxy | System DNS is returning fake-IP addresses such as `198.18.x.x` that the destination policy rejects. Set `DOH_URL` to an HTTPS DoH JSON endpoint (see [DNS resolution and DoH](#dns-resolution-and-doh)); on a local Clash TUN host, also set `HTTPS_PROXY` to the Clash mixed port when using `https://dns.google/resolve`. |
+| Proxy browsing shows “连接中断” or “已连接但无数据” | Use the control page’s **测试代理** button or `POST /api/v1/proxy/check`. The result identifies the failing step: unreachable proxy, authentication rejection, CONNECT rejection, protocol/TLS error, or no first byte within the timeout. A proxy that accepts CONNECT but blocks HTTPS/443 typically produces `PROXY_NO_DATA`. |
 | Runtime cannot initialize | Check service worker, SharedWorker, WebAssembly support, exact origins, and generated asset availability. |
 | Browser loses the connection or a website fails | This remains an open compatibility/regression area. Use explicit Reload; do not automatically replay form submissions. |
 | Template changes do not appear locally | Bootstrap preserves local copies. Compare the example with the ignored local file and apply the change yourself. |
@@ -832,7 +838,7 @@ src/
   config.rs                   Validated settings and server-side credential loading
   api.rs                      Session API, trusted controls, health and metrics
   store.rs                    Redis session state, tickets, leases and quotas
-  relay.rs                    Wisp adapter, admission, destination policy and SOCKS5
+  relay.rs                    Wisp adapter, admission, destination policy and proxy connector
 web/
   control/                    Shifter UI adapter and minimal integration example
   sdk/                        SDK source, stable loader, immutable release assets

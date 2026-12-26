@@ -325,7 +325,7 @@ export function create({container, apiOrigin, nonce} = {}) {
     search({url,country,proxy} = {}) { return operation(async () => {
       await client.init(); url = destination(url);
       if (!config.countries.some(c => c.code === country)) throw failure('INVALID_COUNTRY','Select an available country.');
-      if (proxy !== undefined && proxy !== null && typeof proxy !== 'string') throw failure('INVALID_PROXY','Enter a valid SOCKS5 proxy address.');
+      if (proxy !== undefined && proxy !== null && typeof proxy !== 'string') throw failure('INVALID_PROXY','Enter a valid proxy address (socks5://, http:// or https://).');
       const socks5 = typeof proxy === 'string' ? proxy.trim() : '';
       const result = await api('sessions','POST',{country,...(socks5 ? {proxy:socks5} : {})});
       if (result.credential) persist(result.credential);

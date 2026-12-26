@@ -1,17 +1,28 @@
-//! Optional user-supplied SOCKS5 proxy entered on the control page.
+//! Optional user-supplied proxy entered on the control page.
 //!
 //! An empty input selects the gateway's local network. A non-empty value must
-//! be `socks5://[user:password@]host:port`; private, loopback and reserved
-//! proxy addresses are rejected so the proxy address cannot bypass destination
-//! policy into internal services.
+//! be `socks5://`, `http://`, or `https://` followed by `[user:password@]host:port`;
+//! private, loopback and reserved proxy addresses are rejected so the proxy
+//! address cannot bypass destination policy into internal services.
 use crate::{dns::Resolver, relay::policy::public_ip};
 use anyhow::{Result, bail};
 use std::net::{IpAddr, SocketAddr};
 
 pub const MAX_LENGTH: usize = 512;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ProxyKind {
+    #[default]
+    Socks5,
+    Http,
+    Https,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub struct Proxy {
+    #[serde(default)]
+    pub kind: ProxyKind,
     pub host: String,
     pub port: u16,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -109,22 +120,39 @@ fn parse_authority(authority: &str) -> Result<(String, u16)> {
     Ok((host, port))
 }
 
-/// Parses `socks5://[user:password@]host:port`. The error never includes the input.
+/// Parses `socks5://`, `http://`, or `https://` followed by
+/// `[user:password@]host:port`. The error never includes the input.
 pub fn parse(input: &str) -> Result<Proxy> {
     let value = input.trim();
     if value.is_empty()
         || value.len() > MAX_LENGTH
-        || value.len() <= 9
         || !value.is_ascii()
         || value
             .bytes()
             .any(|byte| byte.is_ascii_whitespace() || byte.is_ascii_control())
-        || !value[..9].eq_ignore_ascii_case("socks5://")
     {
         bail!("invalid proxy address");
     }
-    let rest = &value[9..];
-    if rest.contains('/') || rest.contains('?') || rest.contains('#') {
+    let (kind, offset) = if value
+        .get(..9)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("socks5://"))
+    {
+        (ProxyKind::Socks5, 9)
+    } else if value
+        .get(..7)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("http://"))
+    {
+        (ProxyKind::Http, 7)
+    } else if value
+        .get(..8)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"))
+    {
+        (ProxyKind::Https, 8)
+    } else {
+        bail!("invalid proxy address");
+    };
+    let rest = &value[offset..];
+    if rest.is_empty() || rest.contains('/') || rest.contains('?') || rest.contains('#') {
         bail!("invalid proxy address");
     }
     let (userinfo, authority) = match rest.rsplit_once('@') {
@@ -145,6 +173,7 @@ pub fn parse(input: &str) -> Result<Proxy> {
     };
     let (host, port) = parse_authority(authority)?;
     Ok(Proxy {
+        kind,
         host,
         port,
         username,
@@ -152,19 +181,39 @@ pub fn parse(input: &str) -> Result<Proxy> {
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolveError {
+    Dns,
+    Blocked,
+}
+
+impl std::fmt::Display for ResolveError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Dns => "proxy DNS unavailable",
+            Self::Blocked => "proxy address blocked",
+        })
+    }
+}
+
+impl std::error::Error for ResolveError {}
+
 /// Resolves and validates the proxy host at session start and before every
 /// connection. Every answer must be globally routable; IPv4 is preferred.
-pub async fn resolve(resolver: &Resolver, proxy: &Proxy) -> Result<Vec<SocketAddr>> {
+pub async fn resolve(resolver: &Resolver, proxy: &Proxy) -> Result<Vec<SocketAddr>, ResolveError> {
     let mut addresses = if let Ok(ip) = proxy.host.parse::<IpAddr>() {
         vec![ip]
     } else {
         resolver
             .lookup(&proxy.host)
             .await
-            .map_err(|_| anyhow::anyhow!("proxy DNS unavailable"))?
+            .map_err(|_| ResolveError::Dns)?
     };
-    if addresses.is_empty() || addresses.iter().any(|ip| !public_ip(*ip)) {
-        bail!("proxy address blocked");
+    if addresses.is_empty() {
+        return Err(ResolveError::Dns);
+    }
+    if addresses.iter().any(|ip| !public_ip(*ip)) {
+        return Err(ResolveError::Blocked);
     }
     addresses.sort_by_key(|ip| !ip.is_ipv4());
     Ok(addresses
@@ -183,6 +232,7 @@ mod tests {
         assert_eq!(
             proxy,
             Proxy {
+                kind: ProxyKind::Socks5,
                 host: "proxy.example.com".into(),
                 port: 1080,
                 username: Some("user".into()),
@@ -197,6 +247,25 @@ mod tests {
             "2606:4700:4700::1111"
         );
         assert_eq!(parse("SOCKS5://8.8.8.8:9050").unwrap().port, 9050);
+        assert_eq!(
+            parse("HTTP://user:pass@Proxy.Example.com:8080").unwrap(),
+            Proxy {
+                kind: ProxyKind::Http,
+                host: "proxy.example.com".into(),
+                port: 8080,
+                username: Some("user".into()),
+                password: Some("pass".into()),
+            }
+        );
+        assert_eq!(
+            parse("https://8.8.8.8:8443").unwrap().kind,
+            ProxyKind::Https
+        );
+        let legacy: Proxy = serde_json::from_str(
+            r#"{"host":"1.1.1.1","port":1080,"username":null,"password":null}"#,
+        )
+        .unwrap();
+        assert_eq!(legacy.kind, ProxyKind::Socks5);
     }
 
     #[test]
@@ -204,7 +273,10 @@ mod tests {
         for input in [
             "",
             "user:pass@1.1.1.1:1080",
-            "http://1.1.1.1:1080",
+            "socks4://1.1.1.1:1080",
+            "ftp://1.1.1.1:1080",
+            "http://",
+            "https://",
             "socks5://",
             "socks5://1.1.1.1",
             "socks5://1.1.1.1:0",
@@ -212,6 +284,8 @@ mod tests {
             "socks5://1.1.1.1:1080/path",
             "socks5://1.1.1.1:1080?x=1",
             "socks5://1.1.1.1:1080#frag",
+            "http://1.1.1.1:8080/path",
+            "https://user:pass@10.0.0.1:443",
             "socks5://10.0.0.1:1080",
             "socks5://127.0.0.1:1080",
             "socks5://169.254.169.254:80",
@@ -219,6 +293,7 @@ mod tests {
             "socks5://[::1]:1080",
             "socks5://[fc00::1]:1080",
             "socks5://localhost:1080",
+            "http://localhost:8080",
             "socks5://foo.local:1080",
             "socks5://foo.internal:1080",
             "socks5://example.shifter.io:1080",

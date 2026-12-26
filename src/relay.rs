@@ -17,7 +17,10 @@ use futures_util::{SinkExt, StreamExt};
 use serde::Deserialize;
 use std::{
     pin::Pin,
-    sync::{Arc, atomic::Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, Instant},
 };
 use tokio::{
@@ -33,11 +36,15 @@ use wisp_mux::{
     stream::MuxStream,
 };
 
+mod http_proxy;
 pub(crate) mod policy;
+pub(crate) mod proxy_check;
 mod socks;
 mod transport;
+mod upstream;
 
 use transport::{AxumTransport, WsSink};
+use upstream::{FailureKind, Stage};
 
 // Transport flood protection is deliberately separate from upstream admission:
 // a normal page may burst well beyond its sustained connection rate.
@@ -255,14 +262,37 @@ async fn forward(
     };
     let connection = timeout(
         Duration::from_secs(state.cfg.connect_timeout),
-        socks::connect(&packet, ip, &state, &s),
+        upstream::connect(&packet, ip, &state, &s),
     )
     .await;
-    let tcp = match connection {
-        Ok(Ok(tcp)) => tcp,
+    let tunnel = match connection {
+        Ok(Ok(tunnel)) => tunnel,
         failure => {
-            tracing::debug!(?failure, "Upstream connection failed before forwarding");
-            if socks::transient(&failure)
+            let proxy = s.proxy.is_some();
+            let via_upstream = proxy || !state.cfg.upstream_host.is_empty();
+            let (transient, kind, stage, message) = match &failure {
+                Ok(Err(error)) => (error.transient, error.kind, error.stage, error.to_string()),
+                Err(_) => (
+                    !proxy,
+                    FailureKind::Unreachable,
+                    Stage::Connect,
+                    "upstream connection timed out".to_string(),
+                ),
+                Ok(Ok(_)) => unreachable!(),
+            };
+            tracing::debug!(
+                ?kind,
+                stage = stage.as_str(),
+                transient,
+                "Upstream connection failed before forwarding: {message}"
+            );
+            if via_upstream {
+                let code = upstream::failure_code(proxy, kind);
+                if state.store.record_failure(&s, &owner, code).await.is_err() {
+                    tracing::debug!("Could not record proxy failure code");
+                }
+            }
+            if transient
                 && state
                     .store
                     .upstream_failed(&s, &owner, &packet.host)
@@ -282,8 +312,12 @@ async fn forward(
         }
     };
     let (mut input, mut output) = tokio::io::split(stream.into_async_rw().compat());
-    let (mut from_site, mut to_site) = tcp.into_split();
+    let (mut from_site, mut to_site) = tokio::io::split(tunnel);
     let last = Arc::new(std::sync::atomic::AtomicU64::new(now_ms()));
+    let downloaded = Arc::new(AtomicBool::new(false));
+    let connected_at = now_ms();
+    let proxy = s.proxy.is_some();
+    let via_proxy = proxy || !state.cfg.upstream_host.is_empty();
     let up: Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> =
         Box::pin(copy_charged(
             &mut input,
@@ -294,6 +328,7 @@ async fn forward(
             true,
             Some(&flush),
             last.clone(),
+            downloaded.clone(),
             cancel.clone(),
         ));
     let down: Pin<Box<dyn std::future::Future<Output = Result<()>> + Send + '_>> =
@@ -306,6 +341,7 @@ async fn forward(
             false,
             None,
             last.clone(),
+            downloaded.clone(),
             cancel.clone(),
         ));
     let idle = async {
@@ -318,10 +354,28 @@ async fn forward(
             }
         }
     };
+    let no_data = async {
+        loop {
+            if downloaded.load(Ordering::Relaxed) {
+                futures_util::future::pending::<()>().await;
+            }
+            if now_ms().saturating_sub(connected_at) >= state.cfg.idle_timeout * 1000 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+    };
     tokio::select! {
         result=up=>{tracing::debug!(direction="upload", error=?result.err(), "Destination forwarding ended");},
         result=down=>{tracing::debug!(direction="download", error=?result.err(), "Destination forwarding ended");},
-        _=idle=>{tracing::debug!("Destination stream idle timeout");}
+        _=idle=>{tracing::debug!("Destination stream idle timeout");},
+        _=no_data, if via_proxy=>{
+            tracing::debug!("Proxy connected but destination returned no data");
+            let code = upstream::failure_code(proxy, FailureKind::NoData);
+            if state.store.record_failure(&s, &owner, code).await.is_err() {
+                tracing::debug!("Could not record proxy no-data failure");
+            }
+        }
     }
     let _ = timeout(Duration::from_secs(1), closer.close(CloseReason::Voluntary)).await;
 }
@@ -335,6 +389,7 @@ async fn copy_charged<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send>
     up: bool,
     flush: Option<&Notify>,
     last: Arc<std::sync::atomic::AtomicU64>,
+    downloaded: Arc<AtomicBool>,
     cancel: CancellationToken,
 ) -> Result<()> {
     let mut buf = [0u8; 16 * 1024];
@@ -342,6 +397,9 @@ async fn copy_charged<R: AsyncRead + Unpin + Send, W: AsyncWrite + Unpin + Send>
         let n = reader.read(&mut buf).await?;
         if n == 0 {
             return Ok(());
+        }
+        if !up {
+            downloaded.store(true, Ordering::Relaxed);
         }
         if let Some(flush) = flush {
             flush.notify_one();

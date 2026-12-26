@@ -163,11 +163,16 @@ struct Recovery {
     url: String,
     reason: String,
 }
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ProxyCheck {
+    proxy: String,
+}
 fn invalid_proxy() -> Error {
     Error(
         StatusCode::BAD_REQUEST,
         "INVALID_PROXY",
-        "Enter a valid SOCKS5 proxy address, for example socks5://user:password@host:port.",
+        "Enter a valid proxy address (socks5://, http:// or https://), for example socks5://user:password@host:port.",
     )
 }
 fn country(value: &str) -> Result<()> {
@@ -200,8 +205,24 @@ pub fn router(s: &State) -> Router<State> {
         .route("/api/v1/session/reconnect", post(reconnect))
         .route("/api/v1/session/recover", post(recover))
         .route("/api/v1/session/country", post(change))
+        .route("/api/v1/proxy/check", post(proxy_check))
         .layer(DefaultBodyLimit::max(16 * 1024))
         .layer(cors)
+}
+async fn proxy_check(
+    AppState(s): AppState<State>,
+    h: HeaderMap,
+    input: std::result::Result<Json<ProxyCheck>, JsonRejection>,
+) -> Result<Json<Value>> {
+    integration(&h, &s)?;
+    let Json(input) = input.map_err(bad_input)?;
+    let value = input.proxy.trim();
+    if value.is_empty() {
+        return Err(invalid_proxy());
+    }
+    let parsed = crate::proxy::parse(value).map_err(|_| invalid_proxy())?;
+    let report = crate::relay::proxy_check::check(&s, &parsed).await;
+    Ok(Json(report.into_json()))
 }
 async fn config(AppState(s): AppState<State>, h: HeaderMap) -> Result<Json<Value>> {
     let (site, _) = integration(&h, &s)?;

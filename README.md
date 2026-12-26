@@ -117,7 +117,8 @@ The shared SDK manages session authorization, the destination iframe, and cleanu
   proxy.init().catch(error => console.error(error.message));
   // After initialization, call from your Search handler and handle rejection:
   // proxy.search({ url: 'https://example.com', country: 'us' });
-  // An optional SOCKS5 proxy can be supplied as proxy: 'socks5://user:pass@host:port'.
+  // An optional proxy can be supplied as proxy: 'socks5://user:pass@host:port',
+  // 'http://user:pass@host:port', or 'https://user:pass@host:port'.
 </script>
 ```
 
@@ -127,12 +128,12 @@ The shared SDK manages session authorization, the destination iframe, and cleanu
 | --- | --- |
 | [SDK reference](docs/engineering.html#shared-sdk-integration) | Methods, state, error handling, and origin configuration. |
 | [Minimal interface](web/control/minimal.html) | Example of a second interface using the same SDK. |
-| [Proxy and upstream configuration](docs/engineering.html#optional-socks5-proxy-and-upstream) | Optional SOCKS5 proxy field and optional Shifter-compatible upstream. |
+| [Proxy and upstream configuration](docs/engineering.html#optional-user-proxy-and-upstream) | Optional SOCKS5/HTTP/HTTPS proxy field, proxy test, and optional Shifter-compatible upstream. |
 | [Release and rollback](docs/engineering.html#release-and-rollback) | Versioned assets, compatibility, and loader updates. |
 
 ## Self-hosting
 
-The application combines a Rust session API, Rust Wisp gateways, HAProxy, and private Redis. Scramjet runs in the browser; gateways forward destination traffic from the server's local network, through the optional SOCKS5 proxy entered on the control page, or through an optional Shifter-compatible upstream. Upstream credentials stay on the server.
+The application combines a Rust session API, Rust Wisp gateways, HAProxy, and private Redis. Scramjet runs in the browser; gateways forward destination traffic from the server's local network, through the optional SOCKS5/HTTP/HTTPS proxy entered on the control page, or through an optional Shifter-compatible upstream. Upstream credentials stay on the server.
 
 **Requirements:** Docker with Compose and isolated bridge-network support, plus a browser with service workers, WebAssembly, and either SharedWorkers or dedicated workers. No CAPTCHA credentials are required. A Shifter-compatible upstream is optional; the repository does not include those services or secrets.
 
@@ -148,7 +149,7 @@ sh scripts/stack.sh mock
 
 Open **http://localhost:8080** to inspect the interface. The runtime uses port 8081. Use `localhost` consistently because authorization checks exact origins.
 
-Mock mode uses synthetic destinations without paid upstream traffic. Opening a website creates a session directly without a CAPTCHA; enter an optional `socks5://user:pass@host:port` in the control page to route traffic through a public SOCKS5 proxy. Use the [SDK test runner](docs/engineering.html#shared-sdk-validation) for complete synthetic checks, or follow the [live setup](docs/engineering.html#using-a-real-shifter-account) for manual browsing development.
+Mock mode uses synthetic destinations without paid upstream traffic. Opening a website creates a session directly without a CAPTCHA; enter an optional `socks5://`, `http://`, or `https://` proxy in the control page to route traffic through a public proxy. Use the **测试代理** button to check connect, authentication, CONNECT 443, and the first returned byte before browsing. Use the [SDK test runner](docs/engineering.html#shared-sdk-validation) for complete synthetic checks, or follow the [live setup](docs/engineering.html#using-a-real-shifter-account) for manual browsing development.
 
 **DNS note (`DOH_URL`):** leave `DOH_URL` empty when the server's system DNS returns real public IP addresses. If the host runs a TUN proxy with fake-IP DNS (for example Clash Verge/Mihomo with `198.18.0.0/15`), destination lookups fail the reserved-address policy and the control page shows a connection interruption. Set `DOH_URL` to an HTTPS DoH JSON endpoint, such as `https://dns.google/resolve` or `https://223.5.5.5/resolve` where Google is unreachable. On a local Clash TUN host, `dns.google` may also need `HTTPS_PROXY=http://127.0.0.1:7897` (use the actual Clash mixed port) for the API and gateway processes; servers with direct access to `dns.google` do not need `HTTPS_PROXY`. Configure it in the ignored `.env`/deployment environment, never in committed files. See [DNS resolution and DoH](docs/engineering.html#dns-resolution-and-doh).
 
