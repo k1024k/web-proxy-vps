@@ -1,16 +1,22 @@
 # GitHub-hosted Linux build for the VPS repository. The Docker build uses the
 # same Debian bookworm stages (Node 24 web assets, Rust 1.94.1 binary) as the
-# deployment Dockerfile, then uploads the Linux binary + web assets artifact.
+# deployment Dockerfile. Every run uploads an artifact; pushes of v* tags (or a
+# manual dispatch with a tag) also create a GitHub Release with the assets.
 name: build
 
 on:
   workflow_dispatch:
+    inputs:
+      tag:
+        description: Release tag (for example v0.1.0)
+        required: false
+        type: string
   push:
     branches: [main]
     tags: ['v*']
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: build-${{ github.ref }}
@@ -32,12 +38,28 @@ jobs:
           docker cp "$container:/app/web" artifact/web
           docker rm "$container"
           tar -czf web-proxy-linux-amd64.tar.gz -C artifact shifter-web web
-          sha256sum web-proxy-linux-amd64.tar.gz > web-proxy-linux-amd64.tar.gz.sha256
+          cp artifact/shifter-web shifter-web-linux-amd64
+          chmod +x shifter-web-linux-amd64
+          sha256sum web-proxy-linux-amd64.tar.gz shifter-web-linux-amd64 > SHA256SUMS
       - name: Upload build artifact
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: web-proxy-linux-amd64
           path: |
             web-proxy-linux-amd64.tar.gz
-            web-proxy-linux-amd64.tar.gz.sha256
+            shifter-web-linux-amd64
+            SHA256SUMS
           retention-days: 14
+      - name: Create GitHub release
+        if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.tag != '')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release create "$TAG" \
+            --target "$GITHUB_SHA" \
+            --title "web-proxy $TAG" \
+            --notes "Linux amd64 build (Debian bookworm, glibc >= 2.36) from ${GITHUB_SHA}." \
+            web-proxy-linux-amd64.tar.gz \
+            shifter-web-linux-amd64 \
+            SHA256SUMS
