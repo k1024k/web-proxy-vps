@@ -1,7 +1,6 @@
 # GitHub-hosted Linux build for the VPS repository. The Docker build uses the
 # same Debian bookworm stages (Node 24 web assets, Rust 1.94.1 binary) as the
-# deployment Dockerfile, then uploads the binary + web assets and publishes the
-# image to GHCR on main.
+# deployment Dockerfile, then uploads the Linux binary + web assets artifact.
 name: build
 
 on:
@@ -21,9 +20,6 @@ jobs:
   build:
     runs-on: ubuntu-latest
     timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Build Linux image
@@ -45,13 +41,3 @@ jobs:
             web-proxy-linux-amd64.tar.gz
             web-proxy-linux-amd64.tar.gz.sha256
           retention-days: 14
-      - name: Log in to GHCR
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        run: echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
-      - name: Publish image to GHCR
-        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
-        run: |
-          docker tag web-proxy-vps:${GITHUB_SHA} ghcr.io/${{ github.repository }}:main
-          docker tag web-proxy-vps:${GITHUB_SHA} ghcr.io/${{ github.repository }}:${GITHUB_SHA}
-          docker push ghcr.io/${{ github.repository }}:main
-          docker push ghcr.io/${{ github.repository }}:${GITHUB_SHA}
