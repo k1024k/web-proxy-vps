@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <title>简易网页代理</title>
+  <meta name="description" content="极简个人网页代理：填写网址即可浏览，可选 SOCKS5 代理。">
+  <meta name="robots" content="noindex,nofollow">
+  <meta name="theme-color" content="#0b0e14">
+  <link rel="icon" href="/assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/style.css">
+  <script src="/sdk/v1/shifter-web-proxy.js"></script>
+  <script type="module" src="/app.js"></script>
+</head>
+<body>
+<svg class="svg-library" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M5 12h14m-6-6 6 6-6 6"/></symbol>
+  <symbol id="refresh" viewBox="0 0 24 24"><path d="M20 4v6h-6M20 10a8 8 0 0 0-14-3M4 20v-6h6M4 14a8 8 0 0 0 14 3"/></symbol>
+  <symbol id="globe" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/></symbol>
+  <symbol id="logout" viewBox="0 0 24 24"><path d="M9 4H5v16h4m5-12 4 4-4 4m-5-4h12"/></symbol>
+</defs></svg>
+<div class="app">
+  <header class="topbar">
+    <form id="navigate" class="navigate">
+      <div class="navigation">
+        <button id="back" class="icon-button" type="button" title="后退" aria-label="后退" disabled><svg class="icon reverse"><use href="#arrow"/></svg></button>
+        <button id="forward" class="icon-button" type="button" title="前进" aria-label="前进" disabled><svg class="icon"><use href="#arrow"/></svg></button>
+        <button id="reload" class="icon-button" type="button" title="刷新" aria-label="刷新" disabled><svg class="icon"><use href="#refresh"/></svg></button>
+      </div>
+      <label class="field url-field" for="address">
+        <span class="sr-only">网址</span>
+        <input id="address" name="address" type="text" placeholder="输入网址，例如 example.com" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url" required>
+      </label>
+      <button class="button go" id="go" type="submit" disabled><span id="go-label">打开</span><svg class="icon"><use href="#arrow"/></svg></button>
+      <button id="stop" class="icon-button stop" type="button" title="结束会话" aria-label="结束会话" disabled><svg class="icon"><use href="#logout"/></svg></button>
+    </form>
+    <div class="session-bar">
+      <span id="status" role="status">就绪</span>
+      <span class="allowance" aria-label="今日剩余额度">
+        <span>剩余时间 <b id="timer">24:00:00</b></span>
+        <span>剩余流量 <b id="traffic">10.00 GB</b></span>
+      </span>
+    </div>
+    <label class="proxy-field" for="proxy">
+      <span>SOCKS5 代理（可选）</span>
+      <input id="proxy" name="proxy" type="text" placeholder="socks5://user:password@host:port，留空则使用本机网络" autocomplete="off" autocapitalize="off" spellcheck="false" inputmode="url">
+    </label>
+  </header>
+  <p id="notice" role="alert" hidden></p>
+  <button id="resume" class="button secondary" type="button" hidden>返回当前浏览</button>
+  <main id="viewport" class="viewport" aria-busy="false">
+    <div id="page-loading" class="page-loading" role="status" hidden><p>正在加载…</p></div>
+    <div id="empty" class="viewport-message"><svg class="icon"><use href="#globe"/></svg><h2>输入网址开始浏览</h2><p>填写网址，点击“打开”。</p></div>
+    <div id="runtime-host" hidden></div>
+    <div id="expired" class="viewport-message" hidden><svg class="icon"><use href="#globe"/></svg><h2>今日额度已用完</h2><p>时间或流量额度已用尽，明天会自动恢复。</p><button id="expired-home" class="button secondary" type="button">返回</button></div>
+  </main>
+</div>
+</body>
+</html>

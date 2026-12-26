@@ -1,0 +1,56 @@
+# Secrets and developer-specific environment/configuration.
+.env*
+!.env.example
+*.env
+!*.example.env
+.secrets/
+secrets/
+*.local.*
+*.private.*
+*.yaml
+*.yml
+*.cfg
+*.toml
+!Cargo.toml
+!rust-toolchain.toml
+!.config/nextest.toml
+!*.example.yaml
+!*.example.yml
+!*.example.cfg
+!*.example.toml
+# CI definitions are source.
+!.github/workflows/*.yml
+!.github/actionlint.yaml
+# orchd's work-area map is source.
+!.github/orchd/areas.toml
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+*.bak
+*.backup
+*.old
+*~
+*.swp
+*.swo
+
+# Build products, generated browser dependencies, caches and local state.
+target/
+node_modules/
+web/runtime/vendor/
+artifacts/
+*.log
+*.db
+*.sqlite*
+*.rdb
+*.aof
+*.dump
+__pycache__/
+.DS_Store
+
+# Existing local research and machine-specific validation documentation.
+mellowtel-code-walkthrough.html
+docs/setup.html
+docs/validation.html
+scripts/report.py

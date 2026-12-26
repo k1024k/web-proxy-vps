@@ -1,0 +1,8 @@
+{
+  "version": "1.0.13",
+  "protocolVersion": 1,
+  "sha256": {
+    "captcha.js": "c49ef27b4171b13984e90ef01de4f51449609d115e0b3a537978ba3e280d7a4c",
+    "client.js": "7ed362251eb29c6f31a3fec2171b4aae16d9ff9c402d1293cd2c1fdbd77e71dc"
+  }
+}

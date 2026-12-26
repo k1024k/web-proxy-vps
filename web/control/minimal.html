@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>简易网页代理 — 最小示例</title>
+<style>body{margin:20px;font:15px system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;background:#f4f6fa;color:#182332}h1{font-size:20px}form,nav{display:flex;gap:8px;flex-wrap:wrap;margin:12px 0}input{flex:1;min-width:180px}input,button{padding:10px;border:1px solid #b6c3d4;border-radius:6px;background:white;font:inherit}#view{height:70vh;background:white;border:1px solid #ccd3dd;border-radius:6px}#status{min-height:24px;color:#465468}button{cursor:pointer}button:disabled{opacity:.5;cursor:default}</style></head>
+<body><h1>简易网页代理</h1>
+<form id="search"><input id="url" placeholder="输入网址，例如 example.com" aria-label="网址" required autocomplete="off" autocapitalize="off" spellcheck="false"><button id="go" disabled>打开</button></form>
+<nav aria-label="浏览控制"><button data-action="back">后退</button><button data-action="forward">前进</button><button data-action="reload">刷新</button><button data-action="stop">结束会话</button></nav><p id="status" role="status"></p><div id="view"></div>
+<script src="/sdk/v1/shifter-web-proxy.js"></script><script>
+const proxy = ShifterWebProxy.create({container:document.querySelector('#view')});
+const status = document.querySelector('#status');
+const labels = {idle:'就绪',initializing:'准备中…',ready:'就绪',verifying:'验证中…',connecting:'正在连接…',browsing:'浏览中',interrupted:'连接中断',stopped:'已停止',expired:'今日额度已用完',exhausted:'今日额度已用完'};
+const errors = {INVALID_COUNTRY:'当前国家不可用，请刷新页面重试。',INVALID_PROXY:'SOCKS5 代理地址格式不正确。',INVALID_URL:'请输入有效的网址。',NETWORK_UNAVAILABLE:'无法连接代理服务，请稍后重试。',VERSION_MISMATCH:'代理脚本版本不匹配，请刷新页面。',CLEANUP_FAILED:'清理上一个浏览会话失败，请刷新页面后重试。',BUSY:'正在处理上一个操作，请稍候。',NO_SESSION:'请先打开一个网址。',AUTH_REQUIRED:'会话已失效，请重新打开网址。',SESSION_ENDED:'会话已结束，请重新打开网址。'};
+const message = error => !error ? '' : (errors[error.code] || error.message || '操作失败，请重试。');
+let configured = false;
+proxy.subscribe(state => {
+  document.querySelector('#go').disabled = !configured || state.busy;
+  for (const button of document.querySelectorAll('[data-action]')) button.disabled = !state.active || state.busy;
+  status.textContent = state.error ? message(state.error) : `${labels[state.status] || state.status} · 剩余 ${state.remainingSeconds || 0} 秒`;
+});
+proxy.init().then(() => {configured = true; document.querySelector('#go').disabled = false;}).catch(error => status.textContent = message(error));
+document.querySelector('#search').onsubmit = event => {
+  event.preventDefault();
+  proxy.search({url:document.querySelector('#url').value, country:'us'}).catch(error => {if (error.code !== 'CANCELLED') status.textContent = message(error);});
+};
+for (const button of document.querySelectorAll('[data-action]')) button.onclick = () => proxy[button.dataset.action]().catch(error => status.textContent = message(error));
+</script></body></html>
